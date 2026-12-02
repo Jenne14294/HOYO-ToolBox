@@ -82,11 +82,11 @@ def fetch_data_by_api(game, log_signal=None):
     # 根據你的遊戲，決定要呼叫的 PowerShell 腳本 (這裡以常見的腳本為例)
     # 如果你之前有自己習慣的腳本網址，可以直接替換掉雙引號裡面的內容
     if game == "原神":
-        ps_script = "iwr -useb stardb.gg/wish | iex"
+        ps_script = "./assets/scripts/GenshinImpact_wish.ps1"
     elif game == "崩鐵": # 崩鐵 / 絕區零 共用
-        ps_script = "iwr -useb stardb.gg/warp | iex"
+        ps_script = "./assets/scripts/HonkaiStarRail_warp.ps1"
     elif game == "絕區零":
-        ps_script = "iwr -useb stardb.gg/signal | iex"
+        ps_script = "./assets/scripts/ZenZoneZero_signal.ps1"
 
     try:
         # creationflags=0x08000000 就是 Windows 底層用來「隱藏命令提示字元視窗」的魔法常數

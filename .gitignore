@@ -16,3 +16,4 @@ main/assets/icons/icon.png
 main/assets/icons/update.png
 main/assets/icons/ZZZ.png
 build/
+main/managers/__pycache__/
