@@ -86,14 +86,14 @@ def apply_update(zip_path, version):
 
     for file in os.listdir(file_path):
         source_path = os.path.join(file_path, file)
+        target_path = os.path.join("./", file)
 
         try:
             if os.path.isdir(source_path):
-                shutil.copytree(source_path, "./")
-                break
+                shutil.copytree(source_path, target_path, dirs_exist_ok=True)
+            else:
+                shutil.copy2(source_path, target_path)
 
-            shutil.copy(source_path, "./")
-            
         except Exception as e:
             print(e)
 

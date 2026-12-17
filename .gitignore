@@ -9,11 +9,5 @@ updater/build/
 updater/__pycache__
 main/gacha_export.log
 main/assets/font.ttf
-main/assets/icons/GI.jpeg
-main/assets/icons/HSR.png
-main/assets/icons/icon.ico
-main/assets/icons/icon.png
-main/assets/icons/update.png
-main/assets/icons/ZZZ.png
 build/
 main/managers/__pycache__/
