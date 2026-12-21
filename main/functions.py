@@ -11,6 +11,8 @@ import pyperclip
 import subprocess
 import concurrent
 
+from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
 from datetime import datetime
 
 local_folder_path = os.environ.get("LOCALAPPDATA")
@@ -71,94 +73,231 @@ def fetch_data_by_api(game, log_signal=None):
             log_signal.emit(msg)
 
     log_msg(f"開始執行抓取流程，目標遊戲：{game}")
-    log_msg("正在背景呼叫 PowerShell 獲取抽卡網址...")
+    log_msg("正在呼叫 PowerShell 獲取抽卡網址...")
 
-    # 清空剪貼簿，避免讀到上一次的舊資料
-    pyperclip.copy("")
+    API_CONFIG = {
+        "原神": {
+            "host": "public-operation-hk4e-sg.hoyoverse.com",
+            "path": "/gacha_info/api/getGachaLog",
+            "gacha_type": 301,
+        },
+        "崩鐵": {
+            "host": "public-operation-hkrpg-sg.hoyoverse.com",
+            "path": "/common/gacha_record/api/getGachaLog",
+            "gacha_type": 11,
+        },
+        "絕區零": {
+            "host": "public-operation-nap-sg.hoyoverse.com",
+            "path": "/common/gacha_record/api/getGachaLog",
+            "gacha_type": None,
+        },
+    }
 
-    # ==========================================
-    # 🚀 終極隱身魔法：呼叫 PowerShell 但絕對不顯示黑框！
-    # ==========================================
-    # 根據你的遊戲，決定要呼叫的 PowerShell 腳本 (這裡以常見的腳本為例)
-    # 如果你之前有自己習慣的腳本網址，可以直接替換掉雙引號裡面的內容
-    if game == "原神":
-        ps_script = "./assets/scripts/GenshinImpact_wish.ps1"
-    elif game == "崩鐵": # 崩鐵 / 絕區零 共用
-        ps_script = "./assets/scripts/HonkaiStarRail_warp.ps1"
-    elif game == "絕區零":
-        ps_script = "./assets/scripts/ZenZoneZero_signal.ps1"
+    # 各遊戲對應的 PowerShell 腳本
+    scripts = {
+        "原神": "GenshinImpact_wish.ps1",
+        "崩鐵": "HonkaiStarRail_warp.ps1",
+        "絕區零": "ZenZoneZero_signal.ps1",
+    }
+
+    if game not in scripts:
+        log_msg(f"❌ 不支援的遊戲：{game}")
+        return None, None
+
+    # 以目前工作目錄下的 assets/scripts 為基準
+    ps_script = Path("assets") / "scripts" / scripts[game]
+    ps_script = ps_script.resolve()
+
+    if not ps_script.is_file():
+        log_msg(f"❌ 找不到 PowerShell 腳本：{ps_script}")
+        return None, None
+
+    # 避免讀取上一次留下的剪貼簿資料
+    try:
+        pyperclip.copy("")
+    except Exception as e:
+        log_msg(f"❌ 無法清空剪貼簿：{e}")
+        return None, None
+
+    # 隱藏 PowerShell 視窗
+    creation_flags = 0x08000000  # CREATE_NO_WINDOW
 
     try:
-        # creationflags=0x08000000 就是 Windows 底層用來「隱藏命令提示字元視窗」的魔法常數
-        subprocess.run(
-            ["powershell", "-NoProfile", "-Command", ps_script],
+        result = subprocess.run(
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-ExecutionPolicy", "Bypass",
+                "-File", str(ps_script),
+            ],
             capture_output=True,
             text=True,
-            creationflags=0x08000000 
+            timeout=30,
+            creationflags=creation_flags,
         )
+
+        if result.returncode != 0:
+            log_msg("❌ PowerShell 腳本執行失敗")
+            if result.stderr:
+                log_msg(result.stderr.strip()[:500])
+            return None, None
+
+    except subprocess.TimeoutExpired:
+        log_msg("❌ PowerShell 執行逾時")
+        return None, None
+
     except Exception as e:
-        log_msg(f"❌ 呼叫腳本失敗: {e}")
+        log_msg(f"❌ 呼叫 PowerShell 失敗：{e}")
         return None, None
 
-    # 給腳本一點點時間把網址塞進剪貼簿
-    time.sleep(0.5)
-    warp_url = pyperclip.paste().strip()
+    # 等待腳本將網址寫入剪貼簿
+    warp_url = ""
 
-    # 檢查剪貼簿有沒有成功拿到網址
-    if not warp_url or not warp_url.startswith("https"):
-        log_msg("❌ 找不到網址！請先在遊戲中開啟「抽卡紀錄」頁面，或檢查網路連線。")
+    for _ in range(20):
+        try:
+            warp_url = pyperclip.paste().strip()
+        except Exception:
+            warp_url = ""
+
+        if warp_url.startswith("https://"):
+            break
+
+        time.sleep(0.25)
+
+    if not warp_url.startswith("https://"):
+        log_msg("❌ 找不到抽卡網址，請先在遊戲內開啟抽卡紀錄頁面。")
         return None, None
 
-    # 🚀 關鍵修復：移除 URL 中的 fragment (#)，避免參數被 requests 忽略
-    if "#" in warp_url:
-        warp_url = warp_url.split("#")[0]
+    # 移除 URL fragment
+    warp_url = warp_url.split("#", 1)[0]
 
-    log_msg(f"成功擷取網址 (長度 {len(warp_url)}): {warp_url[:100]}...")
-
-    # ==========================================
-    # 🧹 網址大掃除：清掉舊的卡池參數，避免抓錯池 (這是我們的心血結晶，必須保留！)
-    # ==========================================
-    warp_url = re.sub(r"\bgacha_type=\d+", "", warp_url)
-    warp_url = re.sub(r"\breal_gacha_type=\d+", "", warp_url)
-    warp_url = re.sub(r"&size=\d+", "", warp_url)
-    warp_url = re.sub(r"&end_id=[^&]*", "", warp_url)
-    warp_url = re.sub(r"&page=\d+", "", warp_url)
-
-    # 補上正確的預設參數
-    if game == "原神":
-        warp_url += "&gacha_type=301"
-    elif game == "崩鐵":
-        warp_url += "&gacha_type=11"
-    elif game == "絕區零":
-        warp_url += "&real_gacha_type=1"
-
-    warp_url += "&size=100&end_id="
-
-    if "api/getLdGachaLog" in warp_url:
-        warp_url = warp_url.replace("api/getLdGachaLog", "api/getGachaLog")
-
-    log_msg("正在進行初始連接以獲取帳號資訊...")
-    
     try:
-        response = requests.get(warp_url, timeout=10) 
-        response.raise_for_status() 
-        resdict = response.json()
+        config = API_CONFIG[game]
+
+        parsed = urlsplit(warp_url)
+
+        if not parsed.netloc:
+            raise ValueError("URL 缺少主機名稱")
+
+        params = parse_qsl(parsed.query, keep_blank_values=True)
+
+        # 移除舊的分頁及卡池參數
+        remove_keys = {
+            "page",
+            "size",
+            "end_id",
+            "gacha_type",
+            "real_gacha_type",
+        }
+
+        params = [
+            (key, value)
+            for key, value in params
+            if key not in remove_keys
+        ]
+
+        def set_param(key, value):
+            nonlocal_params[:] = [
+                (k, v) for k, v in nonlocal_params if k != key
+            ]
+            nonlocal_params.append((key, str(value)))
+
+        nonlocal_params = params
+
+        # 設定卡池參數
+        if game in ("原神", "崩鐵"):
+            set_param("gacha_type", config["gacha_type"])
+
+        elif game == "絕區零":
+            # 絕區零必須保留原始網址的卡池資訊
+            original_params = dict(parse_qsl(parsed.query, keep_blank_values=True))
+
+            if "gacha_type" not in original_params:
+                raise ValueError("絕區零網址缺少 gacha_type")
+
+            if "real_gacha_type" not in original_params:
+                raise ValueError("絕區零網址缺少 real_gacha_type")
+
+            set_param("gacha_type", original_params["gacha_type"])
+            set_param("real_gacha_type", original_params["real_gacha_type"])
+
+        # 設定分頁
+        set_param("page", 1)
+        set_param("size", 20)
+        set_param("end_id", 0)
+
+        warp_url = urlunsplit((
+            "https",
+            config["host"],
+            config["path"],
+            urlencode(nonlocal_params),
+            ""
+        ))
+
     except Exception as e:
-        log_msg(f"❌ 網路請求失敗: {e}")
+        log_msg(f"❌ URL 處理失敗：{e}")
+        return None, None
+
+    # 確認網址是 API，而不是抽卡紀錄網頁
+    if "getGachaLog" not in urlsplit(warp_url).path:
+        log_msg("❌ 取得的網址不是抽卡 API 網址。")
+        log_msg("請確認 PowerShell 腳本取得的是 API URL，而非抽卡紀錄網頁 URL。")
+        return None, None
+
+    log_msg("成功取得抽卡 API 網址。")
+    log_msg("正在進行初始連接以獲取帳號資訊...")
+
+    try:
+        response = requests.get(
+            warp_url,
+            timeout=15,
+            headers={
+                "User-Agent": "Mozilla/5.0",
+                "Accept": "application/json",
+            }
+        )
+
+        response.raise_for_status()
+        resdict = response.json()
+
+    except requests.exceptions.Timeout:
+        log_msg("❌ API 請求逾時")
+        return None, None
+
+    except requests.exceptions.RequestException as e:
+        log_msg(f"❌ 網路請求失敗：{e}")
+        return None, None
+
+    except ValueError:
+        log_msg("❌ API 回傳的內容不是有效 JSON")
         return None, None
 
     retcode = resdict.get("retcode", -1)
+
     if retcode != 0:
-        log_msg(f"❌ 獲取資料失敗！伺服器回傳錯誤: {resdict.get('message', '未知錯誤')}")
-        if retcode == -101:
-            log_msg("💡 提示：你的抽卡連結可能已過期，請重新在遊戲內打開紀錄頁面。")
+        message = resdict.get("message", "未知錯誤")
+
+        log_msg(f"❌ 獲取資料失敗！伺服器回傳錯誤：{message}")
+
+        if "authkey timeout" in str(message).lower():
+            log_msg("💡 抽卡連結已過期，請重新取得抽卡網址。")
+
         return None, None
 
-    log_msg("✅ 成功連接並獲取初始資料！")
-    
-    # 貼心小舉動：抓完資料後，幫使用者把剪貼簿的落落長網址清掉
-    pyperclip.copy("")
-    
+    data = resdict.get("data")
+
+    if not isinstance(data, dict) or not isinstance(data.get("list"), list):
+        log_msg("❌ API 回傳格式不符合預期")
+        return None, None
+
+    log_msg(f"✅ 成功連接！取得 {len(data['list'])} 筆初始紀錄。")
+
+    # 成功後清除剪貼簿中的授權網址
+    try:
+        pyperclip.copy("")
+    except Exception:
+        pass
+
     return resdict, warp_url
 
 def data_to_json(resdict, path, categories, game, warp_url, log_signal=None):
